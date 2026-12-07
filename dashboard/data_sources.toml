@@ -1,0 +1,161 @@
+# =====================================================================================
+# data_sources.toml - WHERE the dashboard finds the pipeline's CSV files and WHAT their
+# columns are called. When you learn how your teammates write their data, edit THIS
+# file, not the code. Then check it with:   python dashboard/check_sources.py
+#
+# Each [table] has:
+#   file     = a file name, or a pattern for many files ("forecasts/*.csv"), relative
+#              to data_folder. Leave empty ("") if the table doesn't exist yet: the
+#              dashboard then shows "not available yet" for that part.
+#   [table.columns]  dashboard name = "their column name". Leave "" for a column they
+#              don't have (only the columns marked REQUIRED must exist).
+#
+# The values below are the dashboard's own default format (the demo data uses it).
+# If your teammates adopt it, nothing here needs to change.
+# =====================================================================================
+
+# Folder with the CSV files, relative to the repo's top folder (or an absolute path).
+# The environment variable M637_DATA_DIR overrides it (the VM service sets it).
+# The collector currently writes campus_energy_observations.csv; if it lives somewhere
+# else on the VM, set that folder here or in M637_DATA_DIR.
+data_folder = "data"
+
+# Time zone for timestamps written WITHOUT a zone (e.g. "2026-12-04 15:00").
+# Timestamps that include a zone ("...Z" or "+00:00") are always read correctly.
+# Use "UTC" or e.g. "America/New_York".
+naive_timezone = "UTC"
+
+# If teammates use other names for the buildings, map them here:  "their name" = "api id"
+# (API ids: classroom, residence, laboratory, recreation, library). Case and spaces are ignored.
+[building_names]
+"gore hall" = "classroom"
+"brown hall" = "residence"
+"building x" = "laboratory"
+"lil bob gym" = "recreation"
+"morris library" = "library"
+
+
+# ---- Demand readings: REQUIRED (every page uses them) -------------------------------
+# The collector's file: one row per 15-min timestamp, one demand column per building
+# (cursor, timestamp_utc, published_at_utc, temperature_c, weather_observed_at_utc,
+#  quality, scorable, classroom_kw, residence_kw, laboratory_kw, recreation_kw, library_kw)
+[observations]
+file = "campus_energy_observations.csv"
+# "long": one row per building per time (columns building + demand)
+# "wide": one row per time, one demand column per building (like the API / Canvas file)
+layout = "wide"
+# for layout = "wide": the column name of each building's demand; {building} = api id
+wide_column = "{building}_kw"
+
+[observations.columns]
+timestamp_utc    = "timestamp_utc"      # REQUIRED: time of the reading
+building_id      = "building_id"        # REQUIRED for "long" layout
+demand_kw        = "demand_kw"          # REQUIRED for "long" layout
+scorable         = "scorable"           # optional (True/False); missing = all scorable
+quality          = "quality"            # optional
+published_at_utc = "published_at_utc"   # optional; used so the baseline never peeks ahead
+
+
+# ---- Weather (temperature panel on the Demand page): optional --------------------------
+# Same file as the readings: temperature_c is in every row.
+[weather]
+file = "campus_energy_observations.csv"
+
+[weather.columns]
+timestamp_utc = "timestamp_utc"         # REQUIRED
+temperature_c = "temperature_c"         # REQUIRED
+
+
+# ---- Model forecasts (Forecasts page): optional ---------------------------------------
+# One file for all runs, or one file per run ("forecasts/*.csv").
+[forecasts]
+file = "forecasts/*.csv"
+
+[forecasts.columns]
+run_time_utc    = "run_time_utc"        # REQUIRED: when the run was made / the round origin
+building_id     = "building_id"         # REQUIRED
+demand_kw       = "demand_kw"           # REQUIRED: the forecast
+horizon_hours   = "horizon_hours"       # one of horizon_hours / target_time_utc is REQUIRED;
+target_time_utc = "target_time_utc"     # the other is calculated
+model_version   = "model_version"       # optional; missing = "model"
+lower           = "lower"               # optional uncertainty band
+upper           = "upper"
+
+
+# ---- Submitted bundles (Status grid, Accepted page): optional ---------------------------
+# One row per bundle, or several rows per bundle (a log): the LAST row per round is used.
+[submissions]
+file = "submissions.csv"
+# which values of the status column mean "accepted by the API" (compared case-insensitively)
+accepted_values = ["accepted", "201", "200", "ok", "true"]
+
+[submissions.columns]
+origin_time      = "origin_time"        # REQUIRED: the round (whole UTC hour)
+status           = "status"             # optional; missing = every row counts as accepted
+model_version    = "model_version"      # optional
+submission_id    = "submission_id"      # optional
+accepted_at      = "accepted_at"        # optional; missing = taken from first_attempt_at or origin
+first_attempt_at = "first_attempt_at"   # optional
+error_message    = "error_message"      # optional
+
+
+# ---- The 6 h and 24 h predictions that were submitted (Accepted, Accuracy): optional -----
+# Matched to submissions by round (origin_time). Without a submissions file, every
+# prediction here is treated as accepted.
+[predictions]
+file = "submitted_predictions.csv"
+
+[predictions.columns]
+origin_time     = "origin_time"         # REQUIRED
+building_id     = "building_id"         # REQUIRED
+demand_kw       = "demand_kw"           # REQUIRED: the submitted value
+horizon_hours   = "horizon_hours"       # one of horizon_hours / target_time_utc is REQUIRED
+target_time_utc = "target_time_utc"
+submission_id   = "submission_id"       # optional
+model_version   = "model_version"       # optional
+
+
+# ---- Official API scoreboard (Accuracy page, coverage): optional --------------------------
+[scoreboard]
+file = "scoreboard_snapshots.csv"
+
+[scoreboard.columns]
+fetched_at           = "fetched_at"             # REQUIRED
+building_id          = "building_id"            # REQUIRED ("all" for totals)
+horizon_hours        = "horizon_hours"          # REQUIRED (0 = both horizons)
+mae                  = "mae"                    # REQUIRED
+rmse                 = "rmse"
+coverage             = "coverage"               # 0 to 1
+n_scored             = "n_scored"
+period_start         = "period_start"
+period_end           = "period_end"
+expected_predictions = "expected_predictions"
+missing_predictions  = "missing_predictions"
+excluded_predictions = "excluded_predictions"
+baseline_mae         = "baseline_mae"
+
+
+# ---- Problems logged by the pipeline (Status page): optional -----------------------------
+[errors]
+file = "error_log.csv"
+
+[errors.columns]
+logged_at = "logged_at"                 # REQUIRED
+message   = "message"                   # REQUIRED
+component = "component"                 # optional (collect, forecast, submit, ...)
+level     = "level"                     # optional ("error" / "warning"); missing = "error"
+
+
+# ---- Last run of each pipeline program (Status page): optional ----------------------------
+# Without this file the dashboard estimates each program's last run from when its data
+# file last changed (readings -> collector, forecasts -> forecaster, submissions -> submitter).
+[heartbeat]
+file = "heartbeat.csv"
+
+[heartbeat.columns]
+component          = "component"          # REQUIRED (collect, forecast, submit, scoreboard, train)
+last_success_at    = "last_success_at"    # REQUIRED
+last_attempt_at    = "last_attempt_at"
+last_status        = "last_status"        # "ok" / "failed"
+note               = "note"
+api_quota_left_day = "api_quota_left_day"

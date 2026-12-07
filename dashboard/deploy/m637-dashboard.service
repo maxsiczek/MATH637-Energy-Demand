@@ -1,0 +1,28 @@
+# systemd service: keeps the Streamlit dashboard running on the VM.
+# Starts at boot, restarts within 5 s if it crashes, keeps running after you log out.
+#
+# Install (once):   sudo cp dashboard/deploy/m637-dashboard.service /etc/systemd/system/
+#                   sudo systemctl daemon-reload
+#                   sudo systemctl enable --now m637-dashboard
+# Check:            systemctl status m637-dashboard
+# Logs:             journalctl -u m637-dashboard -f
+#
+# Change User= if your VM login isn't "azureuser", and the paths if the repo isn't in /opt/m637.
+# M637_DATA_DIR = the folder where the pipeline writes its CSV files (overrides data_folder
+# in data_sources.toml). Delete that line to use data_folder from the settings file instead.
+
+[Unit]
+Description=MATH 637 energy dashboard (Streamlit)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=azureuser
+WorkingDirectory=/opt/m637
+Environment=M637_DATA_DIR=/opt/m637/data/live
+ExecStart=/opt/m637/.venv/bin/streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true --browser.gatherUsageStats false
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
