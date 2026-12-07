@@ -50,8 +50,8 @@ STANDARD = {
     "predictions": dict(required=["origin_time", "building_id", "demand_kw"],
                         optional=["horizon_hours", "target_time_utc", "submission_id", "model_version"],
                         times=["origin_time", "target_time_utc"], numbers=["demand_kw", "horizon_hours"]),
-    "scoreboard": dict(required=["fetched_at", "building_id", "horizon_hours", "mae"],
-                       optional=["rmse", "coverage", "n_scored", "period_start", "period_end",
+    "scoreboard": dict(required=["fetched_at", "building_id", "horizon_hours"],
+                       optional=["mae", "rmse", "coverage", "n_scored", "period_start", "period_end",
                                  "expected_predictions", "missing_predictions", "excluded_predictions",
                                  "baseline_mae"],
                        times=["fetched_at", "period_start", "period_end"],
@@ -146,7 +146,9 @@ def to_utc(series: pd.Series, naive_tz: str = "UTC") -> pd.Series:
     for i, v in series.items():
         try:
             ts = pd.Timestamp(v)
-            out[i] = (ts.tz_localize(naive_tz) if ts.tzinfo is None else ts).tz_convert("UTC")
+            if ts.tzinfo is None:
+                ts = ts.tz_localize(naive_tz, ambiguous="NaT", nonexistent="NaT")
+            out[i] = ts.tz_convert("UTC") if not pd.isna(ts) else pd.NaT
         except (ValueError, TypeError):
             pass
     return out
@@ -217,7 +219,7 @@ def standardize(table: str, raw: pd.DataFrame, cfg: dict, source: str = "") -> t
         mapping = {**mapping, "building_id": "building_id", "demand_kw": "demand_kw"}
 
     # Rename their columns to the dashboard's names
-    rename, out = {}, pd.DataFrame(index=df.index)
+    out = pd.DataFrame(index=df.index)
     for col in columns_of(table):
         theirs = mapping.get(col, col)
         if theirs and theirs in df.columns:

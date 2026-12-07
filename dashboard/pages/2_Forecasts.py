@@ -67,7 +67,9 @@ with c2:
 
 q = st.columns([1, 1, 1, 1, 6])
 for col, (label, h) in zip(q, [("6 h", 6), ("24 h", 24), ("3 days", 72), ("1 week", 168)]):
-    col.button(label, on_click=set_horizon, args=(h,), width="stretch")
+    # The preset matching the current horizon is highlighted
+    col.button(label, on_click=set_horizon, args=(h,), width="stretch",
+               type="primary" if st.session_state["horizon"] == h else "secondary")
 horizon = st.slider("Forecast horizon (hours ahead)", min_value=1, max_value=168, key="horizon",
                     help="1 = next hour, 24 = one day, 168 = one week")
 history_days = st.radio("History shown before the forecast", [1, 3, 7], index=1, horizontal=True,
@@ -100,6 +102,9 @@ color = BUILDING_COLORS[building]
 
 # --- Chart -------------------------------------------------------------------
 fig = go.Figure()
+# Light shading over the forecast window, so history and forecast are easy to tell apart
+fig.add_vrect(x0=run_time, x1=fc["target_time_utc"].max(), fillcolor="#5b9bd5", opacity=0.07,
+              line_width=0, layer="below")
 if has_band and st.checkbox("Show uncertainty band", value=True):
     fig.add_trace(go.Scatter(x=fc["target_time_utc"], y=fc["upper"], mode="lines",
                              line=dict(width=0), hoverinfo="skip", showlegend=False))
@@ -125,7 +130,7 @@ if not sent_here.empty:
                              hovertemplate="Sent to API, %{customdata} h: %{y:.1f} kW<extra></extra>"))
 fig.add_shape(type="line", x0=run_time, x1=run_time, y0=0, y1=1, yref="paper",
               line=dict(color="#888888", width=1, dash="dot"))
-fig.add_annotation(x=run_time, y=1, yref="paper", text="Round origin", showarrow=False,
+fig.add_annotation(x=run_time, y=1, yref="paper", text="Round origin → forecast", showarrow=False,
                    xanchor="left", yanchor="bottom", font=dict(size=11, color="#666666"))
 fig.update_layout(height=480, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10),
                   xaxis_title="Time (UTC)", yaxis_title="Demand (kW)",
@@ -133,12 +138,15 @@ fig.update_layout(height=480, hovermode="x unified", margin=dict(l=10, r=10, t=3
 st.plotly_chart(fig, width="stretch")
 
 # --- Key numbers -------------------------------------------------------------
-peak = fc.loc[fc["demand_kw"].idxmax()]
 m1, m2, m3 = st.columns(3)
 stat(m1, "Round origin", f"{run_time:%d %b %H:%M} UTC",
      f"model {version}" + (" · sent to API" if (run_time, version) in sent else ""))
-stat(m2, f"Forecast peak in next {horizon} h", f"{peak['demand_kw']:.0f} kW",
-     f"at {peak['target_time_utc']:%a %d %b %H:%M} UTC")
+if fc["demand_kw"].notna().any():
+    peak = fc.loc[fc["demand_kw"].idxmax()]
+    stat(m2, f"Forecast peak in next {horizon} h", f"{peak['demand_kw']:.0f} kW",
+         f"at {peak['target_time_utc']:%a %d %b %H:%M} UTC")
+else:
+    stat(m2, f"Forecast peak in next {horizon} h", "No values")
 
 scorable = obs[(obs["scorable"] != False) & obs["demand_kw"].notna()]   # noqa: E712
 act = scorable[["timestamp_utc", "demand_kw"]].rename(columns={"timestamp_utc": "target_time_utc",

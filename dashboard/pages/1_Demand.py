@@ -11,7 +11,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from data import BUILDING_COLORS, BUILDING_NAMES, BUILDINGS, load_observations, load_weather
-from ui import color_building_tags, page_setup
+from ui import color_building_tags, page_setup, stat
 
 page_setup("Historical demand")
 color_building_tags()   # building tags use the same colours as the chart lines
@@ -39,7 +39,11 @@ period = st.radio(
     index=1,
     horizontal=True,
 )
-show_temp = st.checkbox("Show outside temperature under the chart", value=True,
+o1, o2 = st.columns(2)
+show_total = o1.checkbox("Show total of the selected buildings", value=False,
+                         help="Adds a line for the combined demand of the buildings chosen above. "
+                              "Where any of them is missing a reading, the total shows a gap.")
+show_temp = o2.checkbox("Show outside temperature under the chart", value=True,
                         help="Weather drives demand (heating, cooling, lighting). "
                              "Temperature comes from the NOAA/NWS station reported with each reading.")
 
@@ -88,6 +92,27 @@ grid = pd.date_range(view["timestamp_utc"].min(), view["timestamp_utc"].max(), f
 full_index = pd.MultiIndex.from_product([buildings, grid], names=["building_id", "timestamp_utc"])
 view = view.set_index(["building_id", "timestamp_utc"]).reindex(full_index).reset_index()
 n_missing = int(view["demand_kw"].isna().sum())
+n_missing_times = int(view.loc[view["demand_kw"].isna(), "timestamp_utc"].nunique())
+
+# Combined demand of the selected buildings (a gap wherever any of them is missing)
+wide = view.pivot(index="timestamp_utc", columns="building_id", values="demand_kw")
+total = wide.sum(axis=1, min_count=len(buildings)).where(wide.notna().all(axis=1))
+
+# --- Key numbers -----------------------------------------------------------------
+scope = BUILDING_NAMES[buildings[0]] if len(buildings) == 1 else f"{len(buildings)} buildings combined"
+k1, k2, k3, k4 = st.columns(4)
+if total.notna().any():
+    stat(k1, "Peak", f"{total.max():.0f} kW", f"{scope}, {total.idxmax():%a %d %b %H:%M} UTC")
+    stat(k2, "Average", f"{total.mean():.0f} kW", scope)
+    last_t = total.last_valid_index()
+    stat(k3, "Latest", f"{total[last_t]:.0f} kW", f"{scope}, {last_t:%d %b %H:%M} UTC")
+else:
+    stat(k1, "Peak", "–", "no complete readings in this range")
+if n_missing:
+    stat(k4, "⚠ Missing readings", f"{n_missing}",
+         f"at {n_missing_times} time{'s' if n_missing_times != 1 else ''} in this range; shown as gaps")
+else:
+    stat(k4, "Missing readings", "None", "every 15-minute reading is present")
 
 # --- Chart ---------------------------------------------------------------------
 # Demand on top; optionally outside temperature in a smaller panel underneath,
@@ -101,6 +126,11 @@ for b in buildings:
     fig.add_trace(go.Scatter(x=part["timestamp_utc"], y=part["demand_kw"], mode="lines",
                              name=BUILDING_NAMES[b], line=dict(color=BUILDING_COLORS[b], width=1.6),
                              connectgaps=False, hovertemplate="%{y:.1f} kW"), row=1, col=1)
+
+if show_total and len(buildings) > 1:
+    fig.add_trace(go.Scatter(x=total.index, y=total.to_numpy(), mode="lines", name="Total (selected)",
+                             line=dict(color="#222222", width=2.2), connectgaps=False,
+                             hovertemplate="%{y:.1f} kW"), row=1, col=1)
 
 if show_temp:
     weather = load_weather()
@@ -120,7 +150,6 @@ st.plotly_chart(fig, width="stretch")
 st.caption(
     f"Instantaneous electrical demand every 15 minutes, {start:%d %b %H:%M} to "
     f"{end:%d %b %H:%M} UTC. Latest reading: {latest:%d %b %H:%M} UTC."
-    + (f" {n_missing} readings missing in this range (shown as gaps)." if n_missing else "")
     + (" Temperature is the latest station observation at each reading; it can be up to an "
        "hour or more old when the weather feed is delayed." if show_temp else "")
 )

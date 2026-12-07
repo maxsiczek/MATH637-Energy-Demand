@@ -190,9 +190,17 @@ st.plotly_chart(grid, width="stretch")
 done = [o for d in days for o in (d + pd.Timedelta(hours=h) for h in range(24)) if o <= last_due]
 counted = [o for o in done if first_bundle is not None and o >= first_bundle]
 n_ok = sum(o in acc_by_origin for o in counted)
+# Legend: a colour swatch next to each glyph, so colours and marks are tied together.
+legend = [(colors[5], "✓", "accepted (model)"), (colors[4], "B", "accepted (baseline fallback)"),
+          (colors[0], "✕", "missed"), (colors[1], "✕", "rejected"), (colors[3], "◷", "window open"),
+          (colors[2], "–", "before our first bundle")]
+st.markdown(
+    '<div style="font-size:0.85rem; display:flex; flex-wrap:wrap; gap:0.4rem 1.1rem; margin-bottom:0.3rem">'
+    + "".join(f'<span><span style="display:inline-block; width:0.8em; height:0.8em; background:{c}; '
+              f'border-radius:2px; vertical-align:-0.05em; margin-right:0.3em"></span>{g} {t}</span>'
+              for c, g, t in legend)
+    + "</div>", unsafe_allow_html=True)
 st.caption(
-    "✓ accepted (model)   B accepted (baseline fallback)   ✕ missed or rejected   ◷ window open   "
-    "– before our first bundle. "
     f"Since our first bundle: {n_ok} of {len(counted)} rounds accepted"
     + (f" ({n_ok / len(counted):.0%})." if counted else ".")
     + " The API scoreboard counts every round since the team was created, so rounds before "
@@ -230,18 +238,21 @@ else:
     levels = st.multiselect("Show", ["error", "warning"], default=["error", "warning"],
                             format_func=lambda l: {"error": "✕ errors", "warning": "⏱ warnings"}[l])
     shown = recent[recent["level"].isin(levels)]
-    grouped = (shown.groupby(["component", "level", "message"])
-               .agg(count=("logged_at", "size"), last_seen=("logged_at", "max"))
-               .reset_index().sort_values("last_seen", ascending=False))
-    st.dataframe(
-        pd.DataFrame({
-            "Last seen": grouped["last_seen"].apply(lambda ts: f"{ago(now - ts)} ({ts:%d %b %H:%M} UTC)"),
-            "Program": grouped["component"],
-            "Level": grouped["level"].map({"error": "✕ error", "warning": "⏱ warning"}),
-            "Times": grouped["count"],
-            "Message": grouped["message"],
-        }),
-        hide_index=True, width="stretch")
+    if shown.empty:
+        st.info("No matching entries. Choose errors and/or warnings above.")
+    else:
+        grouped = (shown.groupby(["component", "level", "message"])
+                   .agg(count=("logged_at", "size"), last_seen=("logged_at", "max"))
+                   .reset_index().sort_values("last_seen", ascending=False))
+        st.dataframe(
+            pd.DataFrame({
+                "Last seen": grouped["last_seen"].apply(lambda ts: f"{ago(now - ts)} ({ts:%d %b %H:%M} UTC)"),
+                "Program": grouped["component"],
+                "Level": grouped["level"].map({"error": "✕ error", "warning": "⏱ warning"}),
+                "Times": grouped["count"],
+                "Message": grouped["message"],
+            }),
+            hide_index=True, width="stretch")
 
 st.caption(f"Status computed at {now:%d %b %H:%M:%S} UTC. The page refreshes itself every "
            "5 minutes; press Refresh data to reload now.")

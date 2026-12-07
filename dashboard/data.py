@@ -87,10 +87,6 @@ def demo_mode():
     return demo_forced() or not _live_has_readings()
 
 
-def data_source():
-    return "files" if demo_mode() else "live"
-
-
 def _active():
     """(config, folder, cache key) for the data currently shown."""
     if demo_mode():
@@ -128,6 +124,9 @@ def table_info(table: str):
         parts.append(df)
         problems += p
         notes += n
+    # Leave out empty parts (e.g. a file that couldn't be read): concatenating them would turn
+    # time columns into plain text and break the pages.
+    parts = [p for p in parts if not p.empty]
     df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=src.columns_of(table))
     return df, files, problems, notes
 
@@ -205,13 +204,16 @@ def load_model_forecasts():
 
 
 def load_submissions():
-    """One row per round (the last row written for it), last RECENT_DAYS days.
+    """One row per round (its last accepted attempt, else the last row written), last RECENT_DAYS days.
     Columns: origin_time, status ('accepted' or their own word), model_version, submission_id,
     accepted_at, first_attempt_at, error_message."""
     subs = _load("submissions")
     if subs.empty:
         return subs
-    subs = subs.groupby("origin_time", as_index=False, sort=False).tail(1)       # last row per round
+    # One row per round. If any attempt for a round was accepted, keep the last accepted one
+    # (a later rejected retry doesn't undo an acceptance); otherwise keep the last row written.
+    subs = subs.assign(_ok=subs["status"] == "accepted").sort_values("_ok", kind="stable")
+    subs = subs.groupby("origin_time", as_index=False, sort=False).tail(1).drop(columns="_ok")
     subs["model_version"] = subs["model_version"].fillna("unknown").astype(str)
     subs = subs[subs["origin_time"] >= subs["origin_time"].max() - pd.Timedelta(days=RECENT_DAYS)]
     return subs.sort_values("origin_time").reset_index(drop=True)
@@ -243,9 +245,10 @@ _ACCEPTED_COLS = ["origin_time", "building_id", "horizon_hours", "target_time_ut
 def load_accepted_vs_actual():
     """
     Each accepted prediction next to the actual demand at its target time (Accepted and
-    Accuracy pages). Accepted = its round's bundle is accepted (or, without a submissions
+    Accuracy pages). Accepted =its round's bundle is accepted (or, without a submissions
     file, every saved prediction). Baseline = the reading 168 h before the target, if it
-    was available before the origin. 'scored' follows the API: a target with no reading,
+    was available before the origin; otherwise the latest reading available before the
+    origin (the API scoreboard's rule). 'scored' follows the API: a target with no reading,
     or scorable = False, is not scored.
     """
     preds, subs = load_submitted_predictions(), load_submissions()
@@ -272,6 +275,7 @@ def load_accepted_vs_actual():
     df = df.merge(week, on=["building_id", "target_time_utc"], how="left")
     late = df["published_at_utc"].notna() & (df["published_at_utc"] >= df["origin_time"])
     df.loc[late, "baseline_kw"] = np.nan
+    df = _baseline_fallback(df, obs)
     df["is_scored"] = (df["actual_kw"].notna() & (df["scorable"] != False)).astype(bool)   # noqa: E712
     df["error_kw"] = df["forecast_kw"] - df["actual_kw"]
     df["abs_error_kw"] = df["error_kw"].abs()
@@ -282,6 +286,25 @@ def load_accepted_vs_actual():
     df.loc[df["actual_kw"].isna(), "state"] = "awaiting actual"
     return df[_ACCEPTED_COLS].sort_values(["target_time_utc", "building_id", "horizon_hours"]) \
         .reset_index(drop=True)
+
+
+def _baseline_fallback(df, obs):
+    """Where the week-ago reading is missing or was published too late, use the latest
+    reading available before the round's origin, as the API scoreboard does."""
+    need = df["baseline_kw"].isna()
+    if not need.any() or obs.empty:
+        return df
+    avail = obs[obs["demand_kw"].notna()][["building_id", "timestamp_utc", "demand_kw", "published_at_utc"]].copy()
+    avail["available_at"] = avail["published_at_utc"].fillna(avail["timestamp_utc"]).astype("datetime64[ns, UTC]")
+    avail = avail.sort_values("available_at")
+    miss = df.loc[need, ["building_id", "origin_time"]].reset_index()
+    miss["origin_time"] = miss["origin_time"].astype("datetime64[ns, UTC]")
+    miss = miss.sort_values("origin_time")
+    found = pd.merge_asof(miss, avail[["building_id", "available_at", "demand_kw"]],
+                          left_on="origin_time", right_on="available_at", by="building_id",
+                          allow_exact_matches=False, direction="backward")
+    df.loc[found["index"].to_numpy(), "baseline_kw"] = found["demand_kw"].to_numpy()
+    return df
 
 
 def load_error_log():

@@ -30,7 +30,9 @@ if acc.empty:
     st.info("No accepted submissions yet. They will appear here after the first accepted bundle.")
     st.stop()
 
-latest_reading = obs_all["timestamp_utc"].max()   # "now" = newest reading
+# "now" = newest reading. Without any readings yet, fall back to the newest round.
+has_readings = not obs_all.empty
+latest_reading = obs_all["timestamp_utc"].max() if has_readings else acc["origin_time"].max()
 
 # --- Controls ----------------------------------------------------------------
 c1, c2, c3 = st.columns([1.3, 1, 1.6])
@@ -86,7 +88,8 @@ for col, h in zip(cols, horizons):
          None if mae is None else f"RMSE {rmse:.1f} kW, from {n} scored forecasts")
 waiting = int((view["state"] == "awaiting actual").sum())
 stat(cols[-1], "Awaiting actual demand", f"{waiting} forecasts",
-     f"targets after the latest reading ({latest_reading:%d %b %H:%M} UTC)")
+     f"targets after the latest reading ({latest_reading:%d %b %H:%M} UTC)" if has_readings
+     else "no readings collected yet")
 
 # --- Chart -------------------------------------------------------------------
 color = BUILDING_COLORS[building]
@@ -119,17 +122,24 @@ for h in horizons:
             marker=dict(**state_style[state], **marker_style[h]),
             customdata=np.stack([sub["origin_time"].dt.strftime("%d %b %H:%M"),
                                  sub["actual_kw"].round(1).astype(str).replace("nan", "not yet"),
-                                 sub["error_kw"].round(1).astype(str).replace("nan", "n/a")], axis=-1),
+                                 sub["error_kw"].round(1).astype(str).replace("nan", "n/a"),
+                                 sub["model_version"].astype(str)], axis=-1),
             hovertemplate=(f"Accepted {h} h forecast: " + "%{y:.1f} kW<br>"
                            "Made for round %{customdata[0]} UTC<br>"
+                           "Model: %{customdata[3]}<br>"
                            "Actual: %{customdata[1]} kW, error: %{customdata[2]} kW<extra></extra>"),
         ))
         shown_in_legend.add(legend_name)
 
-fig.add_shape(type="line", x0=latest_reading, x1=latest_reading, y0=0, y1=1, yref="paper",
-              line=dict(color="#888888", width=1, dash="dot"))
-fig.add_annotation(x=latest_reading, y=1, yref="paper", text="Latest reading", showarrow=False,
-                   xanchor="right", yanchor="bottom", font=dict(size=11, color="#666666"))
+if has_readings:
+    fig.add_shape(type="line", x0=latest_reading, x1=latest_reading, y0=0, y1=1, yref="paper",
+                  line=dict(color="#888888", width=1, dash="dot"))
+    fig.add_annotation(x=latest_reading, y=1, yref="paper", text="Latest reading", showarrow=False,
+                       xanchor="right", yanchor="bottom", font=dict(size=11, color="#666666"))
+# Same time axis on this chart and the error chart below, so an error spike lines up
+# with the demand curve above it.
+x_range = [min(start, view["target_time_utc"].min()) - pd.Timedelta(minutes=30), end + pd.Timedelta(minutes=30)]
+fig.update_xaxes(range=x_range)
 fig.update_layout(height=470, hovermode="closest", margin=dict(l=10, r=10, t=30, b=10),
                   xaxis_title="Target time (UTC)", yaxis_title="Demand (kW)",
                   legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0))
@@ -145,6 +155,7 @@ if not scored.empty:
                                  marker_color=shade,
                                  hovertemplate=f"{h} h error: " + "%{y:.1f} kW<extra></extra>"))
     err_fig.add_hline(y=0, line_color="#444444", line_width=1)
+    err_fig.update_xaxes(range=x_range)
     err_fig.update_layout(height=230, barmode="group", margin=dict(l=10, r=10, t=10, b=10),
                           yaxis_title="Error (kW)", xaxis_title="Target time (UTC)",
                           legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0))
@@ -152,19 +163,31 @@ if not scored.empty:
     st.plotly_chart(err_fig, width="stretch")
 
 # --- Rounds without an accepted bundle --------------------------------------------
+# Without a submissions file, every saved prediction counts as accepted (see data.py).
 subs = load_submissions()
+if subs.empty:
+    subs = pd.DataFrame({"origin_time": acc["origin_time"].drop_duplicates(), "status": "accepted"})
 round_start = max(start - pd.Timedelta(hours=24), subs["origin_time"].min())
 expected = pd.date_range(round_start.ceil("h"), latest_reading.floor("h"), freq="h")
 accepted_origins = set(subs.loc[subs["status"] == "accepted", "origin_time"])
 missing = [o for o in expected if o not in accepted_origins]
 rejected = subs[(subs["status"] == "rejected") & subs["origin_time"].isin(missing)]
-if missing:
+SHOW_FIRST = 6
+if len(expected) == 0:
+    pass                                    # no completed rounds in this period yet
+elif missing:
+    newest_missed = sorted(missing, reverse=True)
+    listed = ", ".join(f"{o:%d %b %H:%M}" for o in newest_missed[:SHOW_FIRST])
+    more = len(missing) - SHOW_FIRST
     st.warning(
         f"{len(missing)} of {len(expected)} rounds since {expected[0]:%d %b %H:%M} UTC have no accepted "
-        f"bundle ({len(rejected)} rejected, {len(missing) - len(rejected)} not submitted): "
-        + ", ".join(f"{o:%d %b %H:%M}" for o in missing)
+        f"bundle ({len(rejected)} rejected, {len(missing) - len(rejected)} not submitted). "
+        f"Most recent: {listed}" + (f" and {more} more" if more > 0 else "")
         + ". Missed rounds lower coverage; they have no forecast to plot."
     )
+    if more > 0:
+        with st.expander(f"All {len(missing)} rounds without an accepted bundle"):
+            st.write(", ".join(f"{o:%d %b %H:%M}" for o in newest_missed) + " (UTC)")
 else:
     st.success(f"All {len(expected)} rounds since {expected[0]:%d %b %H:%M} UTC have an accepted bundle.")
 

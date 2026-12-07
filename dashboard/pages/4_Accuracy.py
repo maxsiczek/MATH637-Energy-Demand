@@ -39,8 +39,9 @@ if not board.empty:
     fetched = board["fetched_at"].max()
     snap = board[board["fetched_at"] == fetched]
     period_start, period_end = snap["period_start"].min(), snap["period_end"].max()
-else:
-    period_end = acc["origin_time"].max() + pd.Timedelta(hours=1)
+if snap.empty or pd.isna(period_start) or pd.isna(period_end):
+    # No scoreboard, or it doesn't report its period: use the last 7 days of our own rounds
+    period_end = (acc["origin_time"].max() + pd.Timedelta(hours=1)) if not acc.empty else snap["fetched_at"].max()
     period_start = period_end - pd.Timedelta(days=7)
 
 st.markdown(f"**Evaluation period:** forecast rounds with origins from **{period_start:%d %b %H:%M}** "
@@ -82,9 +83,15 @@ if overall.empty:
     stat(c3, "Submission coverage", "No scoreboard yet", "the collector saves the API scoreboard hourly")
 else:
     o = overall.iloc[0]
-    stat(c3, "Submission coverage (API)", f"{o['coverage']:.0%}",
-         f"{int(o['n_scored'])} of {int(o['expected_predictions'])} expected predictions submitted; "
-         f"{int(o['missing_predictions'])} missing")
+    # The API reports null figures until targets have been evaluated, so check each one.
+    count = lambda v: f"{int(v):,}" if pd.notna(v) else "?"
+    if pd.isna(o.get("coverage")):
+        stat(c3, "Submission coverage (API)", "Not reported yet",
+             "the API fills this in once targets have been evaluated")
+    else:
+        detail = (f"{count(o.get('n_scored'))} of {count(o.get('expected_predictions'))} expected "
+                  f"predictions submitted; {count(o.get('missing_predictions'))} missing")
+        stat(c3, "Submission coverage (API)", f"{o['coverage']:.0%}", detail)
 
 # --- Building x horizon, from our receipts --------------------------------------------------------
 st.subheader("By building and horizon")
@@ -121,7 +128,13 @@ else:
     def grey_small(row):
         return ["color: #a8a8a8" if row["Scored"] < MIN_N else ""] * len(row)
 
-    styled = table.style.apply(grey_small, axis=1).format(
+    def skill_color(v):
+        """Green when we beat the baseline, red when we're worse (the +/- sign says the same)."""
+        if pd.isna(v) or abs(v) < 1:
+            return ""
+        return "color: #1e7b45; font-weight: 600" if v > 0 else "color: #b8322f; font-weight: 600"
+
+    styled = table.style.map(skill_color, subset=["Skill"]).apply(grey_small, axis=1).format(
         {"MAE (kW)": "{:.1f}", "RMSE (kW)": "{:.1f}", "Baseline MAE (kW)": "{:.1f}", "Skill": "{:+.0f}%",
          "Scored": "{:.0f}"}, na_rep="–")
     st.dataframe(styled, hide_index=True, width="stretch", height=36 * (len(table) + 1) + 3)
@@ -136,13 +149,19 @@ else:
     if not comp.empty:
         names = [BUILDING_NAMES[b] for b in comp.index]
         fig = go.Figure()
+        sk = 1 - comp["model"] / comp["baseline"]
+        labels = [("≈ equal" if abs(v) < 0.01 else f"{abs(v):.0%} {'better' if v > 0 else 'worse'}")
+                  for v in sk]
         fig.add_trace(go.Bar(x=names, y=comp["model"], name="Our accepted forecasts",
                              marker_color=[BUILDING_COLORS[b] for b in comp.index],
-                             hovertemplate="Our MAE: %{y:.1f} kW<extra></extra>"))
+                             text=labels, textposition="outside", cliponaxis=False,
+                             textfont=dict(size=12, color="#333333"),
+                             hovertemplate="Our MAE: %{y:.1f} kW<br>vs baseline: %{text}<extra></extra>"))
         fig.add_trace(go.Bar(x=names, y=comp["baseline"], name="Baseline: same time last week",
                              marker_color="#c8c8c8", hovertemplate="Baseline MAE: %{y:.1f} kW<extra></extra>"))
-        fig.update_layout(barmode="group", height=340, yaxis_title="MAE (kW)",
-                          margin=dict(l=10, r=10, t=10, b=10),
+        fig.update_layout(barmode="group", height=360, yaxis_title="MAE (kW)",
+                          margin=dict(l=10, r=10, t=30, b=10),
+                          yaxis_range=[0, 1.18 * float(comp[["model", "baseline"]].max().max())],
                           legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0))
         st.plotly_chart(fig, width="stretch")
 
